@@ -42,6 +42,14 @@ inputs:
     description: Set up QEMU first, for platforms the runner can't execute natively.
     required: false
     default: 'false'
+  buildx:
+    description: >
+      Set up a Buildx builder (docker-container driver). Set to "false" to
+      build with the Docker engine's default builder instead: no buildkit
+      image pull, and images without provenance attestations, but no digest
+      mode and only platforms the engine can run (with "qemu" if needed).
+    required: false
+    default: 'true'
   context:
     description: Build context.
     required: false
@@ -93,6 +101,7 @@ runs:
         PREFIX: ${{ inputs.prefix }}
         TAGS: ${{ inputs.tags }}
         LOAD: ${{ inputs.load }}
+        BUILDX: ${{ inputs.buildx }}
         PLATFORM: ${{ inputs.platform }}
         REGISTRY: ${{ inputs.registry }}
         RETRY_DELAY: ${{ inputs.retry-delay }}
@@ -102,9 +111,11 @@ runs:
         [ -n "$IMAGE" ] || fail 'The "image" input is required'
         [[ "$RETRY_DELAY" =~ ^[0-9]+$ ]] || fail 'The "retry-delay" input must be a number of seconds'
         case "$LOAD" in true|false) ;; *) fail 'The "load" input must be "true" or "false"' ;; esac
+        case "$BUILDX" in true|false) ;; *) fail 'The "buildx" input must be "true" or "false"' ;; esac
         if [ -n "$PREFIX" ]; then
           { [ -z "${TAGS//[[:space:]]/}" ] && [ "$LOAD" = false ]; } || fail 'Set either "prefix" or "tags"/"load"'
           [ -n "$PLATFORM" ] || fail 'Digest mode ("prefix") requires "platform"'
+          [ "$BUILDX" = true ] || fail 'Digest mode ("prefix") requires "buildx"'
           mode=digest
         elif [ "$LOAD" = true ]; then
           mode=load
@@ -133,6 +144,9 @@ runs:
         fi
         {
           echo "mode=$mode"
+          # The default builder is named "default"; an empty name uses the
+          # current one, i.e. the builder set up below.
+          if [ "$BUILDX" = true ]; then echo "builder="; else echo "builder=default"; fi
           echo "registry=$REGISTRY"
           echo "artifact=$PREFIX-${PLATFORM//\//-}"
           echo "dir=$dir"
@@ -157,7 +171,7 @@ runs:
     # with a transient 5xx during builder bootstrap, so it is pre-pulled with
     # retries. The builder is set up once per job and reused by later calls.
     - name: Pre-pull buildkit image
-      if: env.IMAGE_BUILD_BUILDER == ''
+      if: inputs.buildx == 'true' && env.IMAGE_BUILD_BUILDER == ''
       shell: bash
       run: |
         for i in 1 2 3 4 5; do
@@ -168,13 +182,14 @@ runs:
         exit 1
 
     - name: Set up Docker Buildx
-      if: env.IMAGE_BUILD_BUILDER == ''
+      if: inputs.buildx == 'true' && env.IMAGE_BUILD_BUILDER == ''
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-    # Set up Buildx makes its builder the default, so later calls only need
-    # to know that one exists.
+    # Set up Buildx makes its builder the current one, so later calls only
+    # need to know that one exists. Calls with "buildx" off name the engine's
+    # "default" builder explicitly, so they don't pick it up.
     - name: Remember Buildx setup
-      if: env.IMAGE_BUILD_BUILDER == ''
+      if: inputs.buildx == 'true' && env.IMAGE_BUILD_BUILDER == ''
       shell: bash
       run: echo "IMAGE_BUILD_BUILDER=true" >> "$GITHUB_ENV"
 
@@ -197,6 +212,7 @@ runs:
         file: ${{ inputs.file }}
         platforms: ${{ inputs.platform }}
         build-args: ${{ inputs.build-args }}
+        builder: ${{ steps.prepare.outputs.builder }}
         outputs: ${{ steps.prepare.outputs.outputs }}
         tags: ${{ steps.prepare.outputs.tags }}
         push: ${{ steps.prepare.outputs.mode == 'tags' }}
@@ -220,6 +236,7 @@ runs:
         file: ${{ inputs.file }}
         platforms: ${{ inputs.platform }}
         build-args: ${{ inputs.build-args }}
+        builder: ${{ steps.prepare.outputs.builder }}
         outputs: ${{ steps.prepare.outputs.outputs }}
         tags: ${{ steps.prepare.outputs.tags }}
         push: ${{ steps.prepare.outputs.mode == 'tags' }}

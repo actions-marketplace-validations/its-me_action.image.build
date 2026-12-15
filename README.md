@@ -8,7 +8,8 @@ this account's image repositories repeats:
 - sets up QEMU when asked, for platforms the runner can't execute natively
 - pre-pulls the buildkit image with retries (Docker Hub pulls intermittently
   fail with a transient 5xx during builder bootstrap) and sets up Buildx;
-  both happen once per job, later calls reuse the builder
+  both happen once per job, later calls reuse the builder; with `buildx`
+  off it builds with the Docker engine's default builder instead
 - logs in to the registry
 - builds, and retries a failed build once after a pause, since a transient
   registry error (e.g. a GHCR auth timeout while resolving the base image)
@@ -99,6 +100,23 @@ but the Dockerfile's base image needs a login:
     - run: docker run --rm my-image cat /etc/os-release
 ```
 
+### Without a Buildx builder
+
+With `buildx: false` the image is built by the Docker engine's own `default`
+builder, as `docker/build-push-action` does when no builder has been set up:
+no buildkit image is pulled and the pushed image is a plain single-platform
+manifest without provenance attestations. Digest mode isn't available then.
+
+```yaml
+    - uses: its-me/action.image.build@v0
+      with:
+        image: ghcr.io/its-me/android-sdk
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+        buildx: false
+        tags: tools-1.2.3 tools
+```
+
 ## Inputs
 
 | Name          | Description | Default |
@@ -109,6 +127,7 @@ but the Dockerfile's base image needs a login:
 | `load`        | Load mode: load the image into the local Docker engine instead of pushing it, tagged with `tags` (default `latest`). | `false` |
 | `platform`    | Platform to build for, e.g. `linux/arm64`. | runner's platform |
 | `qemu`        | Set up QEMU first, for platforms the runner can't execute natively. | `false` |
+| `buildx`      | Set up a Buildx builder (docker-container driver). `false` builds with the Docker engine's default builder: no buildkit pull and no provenance attestations, but no digest mode. | `true` |
 | `context`     | Build context. | `.` |
 | `file`        | Path to the Dockerfile. | `Dockerfile` in the context |
 | `build-args`  | Newline-separated list of build arguments (`NAME=value`). | `''` |
