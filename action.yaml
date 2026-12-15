@@ -1,0 +1,249 @@
+name: Image build with retry
+description: Build a container image with Buildx and push it by digest for later assembly, push it with tags, or load it locally; a transient failure is retried once.
+author: Sergey Kanafyev
+
+branding:
+  icon: package
+  color: blue
+
+inputs:
+  image:
+    description: >
+      Image repository, e.g. "ghcr.io/its-me/workflow". Plain tag names in
+      "tags" are pushed to it, and in digest mode the image is pushed to it
+      by digest. In load mode it is the local image name.
+    required: true
+  prefix:
+    description: >
+      Digest mode: push the image by digest (no tags) and upload the digest
+      as an artifact named "<prefix>-<platform with / replaced by ->", e.g.
+      "digest-linux-arm64", for its-me/action.image.assemble. Requires
+      "platform". Set either "prefix" or "tags"/"load".
+    required: false
+    default: ''
+  tags:
+    description: >
+      Tags mode: whitespace-separated list of tags to push. A plain tag name
+      (no ":" or "/") is pushed to "image"; anything else is used as a full
+      image reference.
+    required: false
+    default: ''
+  load:
+    description: >
+      Load mode: load the image into the local Docker engine instead of
+      pushing it, tagged with "tags" (default "latest").
+    required: false
+    default: 'false'
+  platform:
+    description: Platform to build for, e.g. "linux/arm64". Defaults to the runner's platform.
+    required: false
+    default: ''
+  qemu:
+    description: Set up QEMU first, for platforms the runner can't execute natively.
+    required: false
+    default: 'false'
+  context:
+    description: Build context.
+    required: false
+    default: .
+  file:
+    description: Path to the Dockerfile. Defaults to "Dockerfile" in the context.
+    required: false
+    default: ''
+  build-args:
+    description: Newline-separated list of build arguments (NAME=value).
+    required: false
+    default: ''
+  registry:
+    description: >
+      Registry to log in to. Defaults to the one derived from "image": its
+      first path segment when that contains a "." or ":" or is "localhost",
+      otherwise Docker Hub.
+    required: false
+    default: ''
+  username:
+    description: Username for logging in to the registry. No login happens when empty.
+    required: false
+    default: ''
+  password:
+    description: Password or token for logging in to the registry.
+    required: false
+    default: ''
+  retry-delay:
+    description: Seconds to wait before retrying a failed build.
+    required: false
+    default: '30'
+
+outputs:
+  digest:
+    description: Digest of the built image.
+    value: ${{ steps.build.outputs.digest || steps.retry.outputs.digest }}
+  imageid:
+    description: Image ID of the built image.
+    value: ${{ steps.build.outputs.imageid || steps.retry.outputs.imageid }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare
+      id: prepare
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        PREFIX: ${{ inputs.prefix }}
+        TAGS: ${{ inputs.tags }}
+        LOAD: ${{ inputs.load }}
+        PLATFORM: ${{ inputs.platform }}
+        REGISTRY: ${{ inputs.registry }}
+        RETRY_DELAY: ${{ inputs.retry-delay }}
+      run: |
+        set -euo pipefail
+        fail() { echo "::error::$*"; exit 1; }
+        [ -n "$IMAGE" ] || fail 'The "image" input is required'
+        [[ "$RETRY_DELAY" =~ ^[0-9]+$ ]] || fail 'The "retry-delay" input must be a number of seconds'
+        case "$LOAD" in true|false) ;; *) fail 'The "load" input must be "true" or "false"' ;; esac
+        if [ -n "$PREFIX" ]; then
+          { [ -z "${TAGS//[[:space:]]/}" ] && [ "$LOAD" = false ]; } || fail 'Set either "prefix" or "tags"/"load"'
+          [ -n "$PLATFORM" ] || fail 'Digest mode ("prefix") requires "platform"'
+          mode=digest
+        elif [ "$LOAD" = true ]; then
+          mode=load
+        elif [ -n "${TAGS//[[:space:]]/}" ]; then
+          mode=tags
+        else
+          fail 'Set "prefix" (push by digest), "tags" (push tags) or "load"'
+        fi
+
+        refs=()
+        for tag in ${TAGS:-latest}; do
+          if [[ "$tag" == *[:/]* ]]; then refs+=("$tag"); else refs+=("$IMAGE:$tag"); fi
+        done
+        [ "$mode" = digest ] && refs=()
+
+        if [ -z "$REGISTRY" ]; then
+          first="${IMAGE%%/*}"
+          if [[ "$IMAGE" == */* && ( "$first" == *.* || "$first" == *:* || "$first" == localhost ) ]]; then
+            REGISTRY="$first"
+          fi
+        fi
+
+        dir=""
+        if [ "$mode" = digest ]; then
+          dir=$(mktemp -d "$RUNNER_TEMP/digest.XXXXXX")
+        fi
+        {
+          echo "mode=$mode"
+          echo "registry=$REGISTRY"
+          echo "artifact=$PREFIX-${PLATFORM//\//-}"
+          echo "dir=$dir"
+          if [ "$mode" = digest ]; then
+            echo "outputs=type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true"
+          fi
+          echo "tags<<EOF"
+          printf '%s\n' "${refs[@]}"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Set up QEMU
+      if: inputs.qemu == 'true' && env.IMAGE_BUILD_QEMU != 'true'
+      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+    - name: Remember QEMU setup
+      if: inputs.qemu == 'true' && env.IMAGE_BUILD_QEMU != 'true'
+      shell: bash
+      run: echo "IMAGE_BUILD_QEMU=true" >> "$GITHUB_ENV"
+
+    # Pulls of the moby/buildkit image from Docker Hub intermittently fail
+    # with a transient 5xx during builder bootstrap, so it is pre-pulled with
+    # retries. The builder is set up once per job and reused by later calls.
+    - name: Pre-pull buildkit image
+      if: env.IMAGE_BUILD_BUILDER == ''
+      shell: bash
+      run: |
+        for i in 1 2 3 4 5; do
+          docker pull -q moby/buildkit:buildx-stable-1 && exit 0
+          echo "::warning::buildkit image pull failed (attempt $i/5), retrying in 10s"
+          sleep 10
+        done
+        exit 1
+
+    - name: Set up Docker Buildx
+      if: env.IMAGE_BUILD_BUILDER == ''
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    # Set up Buildx makes its builder the default, so later calls only need
+    # to know that one exists.
+    - name: Remember Buildx setup
+      if: env.IMAGE_BUILD_BUILDER == ''
+      shell: bash
+      run: echo "IMAGE_BUILD_BUILDER=true" >> "$GITHUB_ENV"
+
+    - name: Log in to registry
+      if: inputs.username != ''
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ${{ steps.prepare.outputs.registry }}
+        username: ${{ inputs.username }}
+        password: ${{ inputs.password }}
+
+    # A transient registry error (e.g. a GHCR auth timeout while resolving
+    # the base image) fails a build, so a failed build is retried once.
+    - name: Build
+      id: build
+      continue-on-error: true
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        platforms: ${{ inputs.platform }}
+        build-args: ${{ inputs.build-args }}
+        outputs: ${{ steps.prepare.outputs.outputs }}
+        tags: ${{ steps.prepare.outputs.tags }}
+        push: ${{ steps.prepare.outputs.mode == 'tags' }}
+        load: ${{ steps.prepare.outputs.mode == 'load' }}
+
+    - name: Wait before retrying the build
+      if: steps.build.outcome == 'failure'
+      shell: bash
+      env:
+        RETRY_DELAY: ${{ inputs.retry-delay }}
+      run: |
+        echo "::warning::Build failed, retrying in ${RETRY_DELAY}s"
+        sleep "$RETRY_DELAY"
+
+    - name: Build (retry)
+      id: retry
+      if: steps.build.outcome == 'failure'
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        platforms: ${{ inputs.platform }}
+        build-args: ${{ inputs.build-args }}
+        outputs: ${{ steps.prepare.outputs.outputs }}
+        tags: ${{ steps.prepare.outputs.tags }}
+        push: ${{ steps.prepare.outputs.mode == 'tags' }}
+        load: ${{ steps.prepare.outputs.mode == 'load' }}
+
+    - name: Export digest
+      if: steps.prepare.outputs.mode == 'digest'
+      shell: bash
+      env:
+        DIGEST: ${{ steps.build.outputs.digest || steps.retry.outputs.digest }}
+        DIR: ${{ steps.prepare.outputs.dir }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "::error::The build returned no valid digest: '$DIGEST'"
+          exit 1
+        fi
+        touch "$DIR/${DIGEST#sha256:}"
+
+    - name: Upload digest
+      if: steps.prepare.outputs.mode == 'digest'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.prepare.outputs.artifact }}
+        path: ${{ steps.prepare.outputs.dir }}/*
+        if-no-files-found: error
+        retention-days: 1
