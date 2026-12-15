@@ -1,5 +1,5 @@
 name: Image build with retry
-description: Build a container image with Buildx and push it by digest for later assembly, push it with tags, or load it locally; a transient failure is retried once.
+description: Build a container image and push it by digest or with tags, or load it locally, retrying a failed build once.
 author: Sergey Kanafyev
 
 branding:
