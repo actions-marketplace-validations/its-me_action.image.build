@@ -131,6 +131,7 @@ manifest without provenance attestations. Digest mode isn't available then.
 | `context`     | Build context. | `.` |
 | `file`        | Path to the Dockerfile. | `Dockerfile` in the context |
 | `build-args`  | Newline-separated list of build arguments (`NAME=value`). | `''` |
+| `secrets`     | Newline-separated list of build secrets (`id=value`), mounted with `RUN --mount=type=secret,id=<id>`; unlike build arguments they don't end up in the image or its build history. | `''` |
 | `registry`    | Registry to log in to. Defaults to the one derived from `image`: its first path segment when that contains a `.` or `:` or is `localhost`, otherwise Docker Hub. | derived |
 | `username`    | Username for logging in to the registry. No login happens when empty. | `''` |
 | `password`    | Password or token for logging in to the registry. | `''` |
