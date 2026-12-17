@@ -85,7 +85,7 @@ inputs:
     required: false
     default: ''
   retry-delay:
-    description: Seconds to wait before retrying a failed build.
+    description: Seconds to wait before retrying a failed login or build.
     required: false
     default: '30'
 
@@ -200,8 +200,29 @@ runs:
       shell: bash
       run: echo "IMAGE_BUILD_BUILDER=true" >> "$GITHUB_ENV"
 
+    # A transient registry error (e.g. GHCR's token endpoint dropping the
+    # connection) fails a login, so a failed login is retried once.
     - name: Log in to registry
+      id: login
       if: inputs.username != ''
+      continue-on-error: true
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ${{ steps.prepare.outputs.registry }}
+        username: ${{ inputs.username }}
+        password: ${{ inputs.password }}
+
+    - name: Wait before retrying the login to registry
+      if: steps.login.outcome == 'failure'
+      shell: bash
+      env:
+        RETRY_DELAY: ${{ inputs.retry-delay }}
+      run: |
+        echo "::warning::Login to registry failed, retrying in ${RETRY_DELAY}s"
+        sleep "$RETRY_DELAY"
+
+    - name: Log in to registry (retry)
+      if: steps.login.outcome == 'failure'
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
         registry: ${{ steps.prepare.outputs.registry }}
