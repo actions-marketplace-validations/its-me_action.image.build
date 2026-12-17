@@ -10,7 +10,8 @@ this account's image repositories repeats:
   fail with a transient 5xx during builder bootstrap) and sets up Buildx;
   both happen once per job, later calls reuse the builder; with `buildx`
   off it builds with the Docker engine's default builder instead
-- logs in to the registry
+- logs in to the registry, retrying a failed login once after the same pause
+  as a failed build
 - builds, and retries a failed build once after a pause, since a transient
   registry error (e.g. a GHCR auth timeout while resolving the base image)
   otherwise fails the whole job
@@ -135,7 +136,7 @@ manifest without provenance attestations. Digest mode isn't available then.
 | `registry`    | Registry to log in to. Defaults to the one derived from `image`: its first path segment when that contains a `.` or `:` or is `localhost`, otherwise Docker Hub. | derived |
 | `username`    | Username for logging in to the registry. No login happens when empty. | `''` |
 | `password`    | Password or token for logging in to the registry. | `''` |
-| `retry-delay` | Seconds to wait before retrying a failed build. | `30` |
+| `retry-delay` | Seconds to wait before retrying a failed login or build. | `30` |
 
 ## Outputs
 
