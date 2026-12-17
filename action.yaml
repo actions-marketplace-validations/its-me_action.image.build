@@ -1,5 +1,5 @@
 name: Image build with retry
-description: Build a container image and push it by digest or with tags, or load it locally, retrying a failed build once.
+description: Build a container image and push it by digest or with tags, or load it locally, retrying a failed login or build.
 author: Sergey Kanafyev
 
 branding:
